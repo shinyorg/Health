@@ -12,6 +12,7 @@ Apple HealthKit and Android Health Connect for your .NET MAUI apps.
 * Query lifestyle (sleep duration, hydration, nutrition) and workouts/exercise sessions
 * Reproductive & cycle tracking (menstruation flow, sexual activity, ovulation tests, cervical mucus, intermenstrual bleeding)
 * Permission management for both platforms with read/write support
+* Targets .NET 11 (`net11.0`, `net11.0-ios`, `net11.0-android`) — iOS 15.0+ and Android API 28+
 
 ## How To Use
 

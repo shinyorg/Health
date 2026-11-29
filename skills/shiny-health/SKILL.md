@@ -164,6 +164,7 @@ Shiny Health provides:
 - Time-bucketed aggregate queries at minute, hour, or day intervals
 - Permission management with read/write granularity via `PermissionType`
 - AOT-compatible implementation (no .NET reflection)
+- Targets .NET 11 only (`net11.0`, `net11.0-ios`, `net11.0-android`); minimum iOS 15.0 and Android API 28. `Shiny.Health.Extensions.AI` targets `net11.0`. Apps still on .NET 10 must stay on Shiny.Health 2.0.x
 
 ## Setup
 
