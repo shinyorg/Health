@@ -4,14 +4,14 @@
     </PropertyGroup>
     <ItemGroup>
         <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-        <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
-        <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0" />
-        <PackageVersion Include="Microsoft.Maui.Controls" Version="11.0.10" />
-        <PackageVersion Include="Microsoft.Maui.DevFlow.Agent" Version="0.1.0-preview.14.26573.4" />
+        <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+        <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="11.0.1" />
+        <PackageVersion Include="Microsoft.Maui.Controls" Version="11.0.20" />
+        <PackageVersion Include="Microsoft.Maui.DevFlow.Agent" Version="0.1.0-preview.18.26618.3" />
         <PackageVersion Include="NerdBank.GitVersioning" Version="3.10.94" />
-        <PackageVersion Include="Shiny.Core" Version="7.0.1" />
-        <PackageVersion Include="Shiny.Hosting.Maui" Version="7.0.1" />
-        <PackageVersion Include="Shiny.Maui.Controls" Version="3.0.0-beta.1" />
+        <PackageVersion Include="Shiny.Core" Version="7.3.2" />
+        <PackageVersion Include="Shiny.Hosting.Maui" Version="7.3.2" />
+        <PackageVersion Include="Shiny.Maui.Controls" Version="3.1.11" />
         <PackageVersion Include="Shiny.Maui.Shell" Version="8.0.1" />
         <PackageVersion Include="Xamarin.AndroidX.Health.Connect.ConnectClient" Version="1.1.0.4" />
         <PackageVersion Include="Xamarin.AndroidX.Lifecycle.LiveData.Core" Version="2.11.0.1" />
