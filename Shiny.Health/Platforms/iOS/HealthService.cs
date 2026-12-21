@@ -635,6 +635,7 @@ public class HealthService : IHealthService
     public async Task Write(NumericHealthResult result, CancellationToken cancelToken = default)
     {
         using var store = new HKHealthStore();
+        var metadata = TimeZoneMetadata(result.Start);
 
         if (result.DataType == DataType.SleepDuration)
         {
@@ -643,7 +644,8 @@ public class HealthService : IHealthService
                 catType,
                 (nint)3, // AsleepUnspecified
                 (NSDate)result.Start.LocalDateTime,
-                (NSDate)result.End.LocalDateTime
+                (NSDate)result.End.LocalDateTime,
+                metadata
             );
             var sleepResult = await store.SaveObjectAsync(sample).ConfigureAwait(false);
             if (!sleepResult.Item1)
@@ -663,7 +665,8 @@ public class HealthService : IHealthService
             qtyType,
             quantity,
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            metadata
         );
         var saveResult = await store.SaveObjectAsync(quantitySample).ConfigureAwait(false);
         if (!saveResult.Item1)
@@ -675,6 +678,7 @@ public class HealthService : IHealthService
     {
         using var store = new HKHealthStore();
         var unit = HKUnit.MillimeterOfMercury;
+        var metadata = TimeZoneMetadata(result.Start);
 
         var sysType = HKQuantityType.Create(HKQuantityTypeIdentifier.BloodPressureSystolic)!;
         var diaType = HKQuantityType.Create(HKQuantityTypeIdentifier.BloodPressureDiastolic)!;
@@ -683,13 +687,15 @@ public class HealthService : IHealthService
             sysType,
             HKQuantity.FromQuantity(unit, result.Systolic),
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            metadata
         );
         var diaSample = HKQuantitySample.FromType(
             diaType,
             HKQuantity.FromQuantity(unit, result.Diastolic),
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            metadata
         );
 
         var correlationType = HKCorrelationType.Create(HKCorrelationTypeIdentifier.BloodPressure)!;
@@ -697,7 +703,8 @@ public class HealthService : IHealthService
             correlationType,
             (NSDate)result.Start.LocalDateTime,
             (NSDate)result.End.LocalDateTime,
-            new NSSet<HKSample>(sysSample, diaSample)
+            new NSSet<HKSample>(sysSample, diaSample),
+            metadata
         );
 
         var saveResult = await store.SaveObjectAsync(correlation).ConfigureAwait(false);
@@ -712,10 +719,10 @@ public class HealthService : IHealthService
         var catType = HKCategoryType.Create(HKCategoryTypeIdentifier.MenstrualFlow)!;
 
         // HealthKit requires the cycle-start metadata key on menstrual flow samples
-        var metadata = new NSMutableDictionary
+        var metadata = TimeZoneMetadata(result.Start, new NSMutableDictionary
         {
             [HKMetadataKey.MenstrualCycleStart] = NSNumber.FromBoolean(result.IsCycleStart)
-        };
+        });
 
         var sample = HKCategorySample.FromType(
             catType,
@@ -870,7 +877,7 @@ public class HealthService : IHealthService
     {
         using var store = new HKHealthStore();
         var catType = HKCategoryType.Create(HKCategoryTypeIdentifier.SexualActivity)!;
-        var metadata = new NSMutableDictionary();
+        var metadata = TimeZoneMetadata(result.Start);
         if (result.Protection != SexualActivityProtection.Unspecified)
             metadata[HKMetadataKey.SexualActivityProtectionUsed] = NSNumber.FromBoolean(result.Protection == SexualActivityProtection.Protected);
 
@@ -893,7 +900,8 @@ public class HealthService : IHealthService
             catType,
             (nint)(long)ToNativeOvulation(result.Outcome),
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            TimeZoneMetadata(result.Start)
         );
         await SaveOrThrow(store, sample, "ovulation test").ConfigureAwait(false);
     }
@@ -907,7 +915,8 @@ public class HealthService : IHealthService
             catType,
             (nint)(long)ToNativeMucus(result.Appearance),
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            TimeZoneMetadata(result.Start)
         );
         await SaveOrThrow(store, sample, "cervical mucus").ConfigureAwait(false);
     }
@@ -921,7 +930,8 @@ public class HealthService : IHealthService
             catType,
             (nint)0, // HKCategoryValueNotApplicable
             (NSDate)result.Start.LocalDateTime,
-            (NSDate)result.End.LocalDateTime
+            (NSDate)result.End.LocalDateTime,
+            TimeZoneMetadata(result.Start)
         );
         await SaveOrThrow(store, sample, "intermenstrual bleeding").ConfigureAwait(false);
     }
@@ -945,7 +955,7 @@ public class HealthService : IHealthService
             duration,
             energy!,
             distance!,
-            (NSDictionary)null!
+            TimeZoneMetadata(result.Start)
         );
         await SaveOrThrow(store, workout, "workout").ConfigureAwait(false);
     }
@@ -957,12 +967,13 @@ public class HealthService : IHealthService
         var start = (NSDate)result.Start.LocalDateTime;
         var end = (NSDate)result.End.LocalDateTime;
         var gram = HKUnit.FromString("g");
+        var sampleMetadata = TimeZoneMetadata(result.Start);
 
         var samples = new List<HKSample>();
         void Add(HKQuantityTypeIdentifier id, HKUnit unit, double? value)
         {
             if (value is double v)
-                samples.Add(HKQuantitySample.FromType(HKQuantityType.Create(id)!, HKQuantity.FromQuantity(unit, v), start, end));
+                samples.Add(HKQuantitySample.FromType(HKQuantityType.Create(id)!, HKQuantity.FromQuantity(unit, v), start, end, sampleMetadata));
         }
 
         Add(HKQuantityTypeIdentifier.DietaryEnergyConsumed, HKUnit.Kilocalorie, result.EnergyKilocalories);
@@ -977,7 +988,7 @@ public class HealthService : IHealthService
         if (samples.Count == 0)
             return;
 
-        var metadata = new NSMutableDictionary();
+        var metadata = TimeZoneMetadata(result.Start);
         if (!string.IsNullOrEmpty(result.Name))
             metadata[HKMetadataKey.FoodType] = new NSString(result.Name);
 
@@ -994,6 +1005,24 @@ public class HealthService : IHealthService
             throw new InvalidOperationException(saveResult.Item2?.LocalizedDescription ?? $"Failed to save {what} data");
     }
 
+    // HealthKit stores no zone with a sample unless the writer adds HKMetadataKey.TimeZone.
+    // Prefer the device's zone (real identifier) when it matches the offset of the result,
+    // otherwise store a fixed-offset zone so the offset is never lost.
+    static NSTimeZone ToNativeTimeZone(DateTimeOffset value)
+    {
+        var seconds = (nint)value.Offset.TotalSeconds;
+        var local = NSTimeZone.LocalTimeZone;
+        return local.SecondsFromGMT((NSDate)value.UtcDateTime) == seconds
+            ? local
+            : NSTimeZone.FromGMT(seconds);
+    }
+
+    static NSMutableDictionary TimeZoneMetadata(DateTimeOffset start, NSMutableDictionary? metadata = null)
+    {
+        metadata ??= new NSMutableDictionary();
+        metadata[HKMetadataKey.TimeZone] = new NSString(ToNativeTimeZone(start).Name);
+        return metadata;
+    }
 
     static WorkoutResult ConvertWorkout(HKWorkout w)
     {
