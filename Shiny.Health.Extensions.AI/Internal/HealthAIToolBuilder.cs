@@ -9,7 +9,7 @@ sealed class HealthAIToolBuilder : IHealthAIToolBuilder
     public HealthAICapabilities Nutrition { get; private set; }
 
     public bool IsEmpty =>
-        this.Metrics.Count == 0 &&
+        this.Metrics.Values.All(x => x == HealthAICapabilities.None) &&
         this.BloodPressure == HealthAICapabilities.None &&
         this.Cycle == HealthAICapabilities.None &&
         this.Workouts == HealthAICapabilities.None &&

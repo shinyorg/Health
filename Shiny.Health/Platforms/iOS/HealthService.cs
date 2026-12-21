@@ -13,6 +13,9 @@ namespace Shiny.Health;
 
 public class HealthService : IHealthService
 {
+    // How far back Observe watches for samples that arrive late (e.g. watch sync, overnight sleep)
+    static readonly TimeSpan ObserveLookback = TimeSpan.FromDays(7);
+
     public bool IsAvailable => HKHealthStore.IsHealthDataAvailable;
 
 
@@ -25,13 +28,22 @@ public class HealthService : IHealthService
         var store = new HKHealthStore();
 
         var sampleType = ToNativeSampleType(dataType);
+
+        // Samples are usually saved after the period they cover, so filtering on a start date of "now"
+        // would drop them. Watch a recent window and skip what is already in it instead.
         var predicate = HKQuery.GetPredicateForSamples(
-            (NSDate)DateTime.UtcNow,
+            (NSDate)DateTime.UtcNow.Subtract(ObserveLookback),
             null,
-            HKQueryOptions.StrictStartDate
+            HKQueryOptions.None
         );
 
-        HKAnchoredObjectUpdateHandler handler = (q, addedObjects, deletedObjects, newAnchor, error) =>
+        HKAnchoredObjectUpdateHandler initialHandler = (q, addedObjects, deletedObjects, newAnchor, error) =>
+        {
+            if (error != null)
+                channel.Writer.TryComplete(new InvalidOperationException(error.Description));
+        };
+
+        HKAnchoredObjectUpdateHandler updateHandler = (q, addedObjects, deletedObjects, newAnchor, error) =>
         {
             if (error != null)
             {
@@ -55,16 +67,9 @@ public class HealthService : IHealthService
             predicate,
             HKQueryAnchor.Create(0),
             0,
-            handler
+            initialHandler
         );
-        query.UpdateHandler = handler;
-
-        var registration = cancelToken.Register(() =>
-        {
-            store.StopQuery(query);
-            channel.Writer.TryComplete();
-            store.Dispose();
-        });
+        query.UpdateHandler = updateHandler;
 
         store.ExecuteQuery(query);
 
@@ -78,7 +83,6 @@ public class HealthService : IHealthService
             store.StopQuery(query);
             channel.Writer.TryComplete();
             store.Dispose();
-            registration.Dispose();
         }
     }
 
@@ -405,54 +409,34 @@ public class HealthService : IHealthService
 
     public async Task<IList<NumericHealthResult>> GetSleepDuration(DateTimeOffset start, DateTimeOffset end, Interval interval, CancellationToken cancelToken = default)
     {
-        var tcs = new TaskCompletionSource<HKSample[]>();
         var catType = HKCategoryType.Create(HKCategoryTypeIdentifier.SleepAnalysis)!;
-        var predicate = HKQuery.GetPredicateForSamples(
-            (NSDate)start.LocalDateTime,
-            (NSDate)end.LocalDateTime,
-            HKQueryOptions.None
-        );
-
-        var query = new HKSampleQuery(catType, predicate, 0, null, (q, results, error) =>
-        {
-            if (error != null)
-                tcs.TrySetException(new InvalidOperationException(error.Description));
-            else
-                tcs.TrySetResult(results ?? Array.Empty<HKSample>());
-        });
-
-        using var store = new HKHealthStore();
-        using var ct = cancelToken.Register(() =>
-        {
-            tcs.TrySetCanceled();
-            store.StopQuery(query);
-        });
-
-        store.ExecuteQuery(query);
-        var samples = await tcs.Task.ConfigureAwait(false);
+        var samples = await QuerySamples(catType, start, end, cancelToken).ConfigureAwait(false);
 
         // Filter for asleep states (exclude InBed=0 and Awake=2)
-        var asleepSamples = samples
+        var asleep = samples
             .OfType<HKCategorySample>()
             .Where(s => s.Value != 0 && s.Value != 2)
+            .Select(s => (Start: (DateTimeOffset)s.StartDate.ToDateTime(), End: (DateTimeOffset)s.EndDate.ToDateTime()))
+            .OrderBy(s => s.Start)
             .ToList();
 
-        var buckets = GenerateBuckets(start, end, interval);
         var list = new List<NumericHealthResult>();
-
-        foreach (var (bucketStart, bucketEnd) in buckets)
+        foreach (var (bucketStart, bucketEnd) in GenerateBuckets(start, end, interval))
         {
+            // Several sources (watch, phone, sleep apps) can record the same night, so only count time
+            // that an earlier sample has not already covered
             double totalHours = 0;
-            foreach (var sample in asleepSamples)
+            var coveredUntil = bucketStart;
+            foreach (var sample in asleep)
             {
-                var sampleStart = (DateTimeOffset)sample.StartDate.ToDateTime();
-                var sampleEnd = (DateTimeOffset)sample.EndDate.ToDateTime();
+                var from = sample.Start < coveredUntil ? coveredUntil : sample.Start;
+                var to = sample.End > bucketEnd ? bucketEnd : sample.End;
 
-                var overlapStart = sampleStart < bucketStart ? bucketStart : sampleStart;
-                var overlapEnd = sampleEnd > bucketEnd ? bucketEnd : sampleEnd;
-
-                if (overlapStart < overlapEnd)
-                    totalHours += (overlapEnd - overlapStart).TotalHours;
+                if (from < to)
+                {
+                    totalHours += (to - from).TotalHours;
+                    coveredUntil = to;
+                }
             }
             list.Add(new NumericHealthResult(DataType.SleepDuration, bucketStart, bucketEnd, totalHours));
         }
@@ -551,31 +535,8 @@ public class HealthService : IHealthService
 
     public async Task<IList<MenstruationFlowResult>> GetMenstruationFlow(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var tcs = new TaskCompletionSource<HKSample[]>();
         var catType = HKCategoryType.Create(HKCategoryTypeIdentifier.MenstrualFlow)!;
-        var predicate = HKQuery.GetPredicateForSamples(
-            (NSDate)start.LocalDateTime,
-            (NSDate)end.LocalDateTime,
-            HKQueryOptions.None
-        );
-
-        var query = new HKSampleQuery(catType, predicate, 0, null, (q, results, error) =>
-        {
-            if (error != null)
-                tcs.TrySetException(new InvalidOperationException(error.Description));
-            else
-                tcs.TrySetResult(results ?? Array.Empty<HKSample>());
-        });
-
-        using var store = new HKHealthStore();
-        using var ct = cancelToken.Register(() =>
-        {
-            tcs.TrySetCanceled();
-            store.StopQuery(query);
-        });
-
-        store.ExecuteQuery(query);
-        var samples = await tcs.Task.ConfigureAwait(false);
+        var samples = await QuerySamples(catType, start, end, cancelToken).ConfigureAwait(false);
 
         var list = new List<MenstruationFlowResult>();
         foreach (var sample in samples.OfType<HKCategorySample>())
@@ -603,7 +564,7 @@ public class HealthService : IHealthService
         var share = new NSMutableSet<HKSampleType>();
         var read = new NSMutableSet<HKObjectType>();
 
-        foreach (var (permissionType, dataType) in permissions)
+        foreach (var (permissionType, dataType) in permissions.Where(p => IsSupported(p.Type)))
         {
             foreach (var type in GetSampleTypes(dataType))
             {
@@ -614,18 +575,25 @@ public class HealthService : IHealthService
             }
         }
 
-        using var store = new HKHealthStore();
-        var tuple = await store.RequestAuthorizationToShareAsync(
-            new NSSet<HKSampleType>(share.ToArray()),
-            new NSSet<HKObjectType>(read.ToArray())
-        );
-        if (!tuple.Item1)
-            throw new InvalidOperationException(tuple.Item2.LocalizedDescription);
-
-        var list = new List<(DataType, bool)>();
-        foreach (var (_, dataType) in permissions)
+        if (share.Count > 0 || read.Count > 0)
         {
-            var good = GetCurrentStatus(dataType) == AccessState.Available;
+            using var store = new HKHealthStore();
+            var tuple = await store.RequestAuthorizationToShareAsync(
+                new NSSet<HKSampleType>(share.ToArray()),
+                new NSSet<HKObjectType>(read.ToArray())
+            );
+            if (!tuple.Item1)
+                throw new InvalidOperationException(tuple.Item2?.LocalizedDescription ?? "Failed to request health permissions");
+        }
+
+        // HealthKit only reports the status of write access. It never reveals whether read access was
+        // denied, so a read that was requested successfully is reported as a success.
+        var list = new List<(DataType, bool)>();
+        foreach (var (permissionType, dataType) in permissions)
+        {
+            var good = permissionType.HasFlag(PermissionType.Write)
+                ? GetCurrentStatus(dataType) == AccessState.Available
+                : IsSupported(dataType);
             list.Add((dataType, good));
         }
         return list;
@@ -642,7 +610,7 @@ public class HealthService : IHealthService
             var catType = HKCategoryType.Create(HKCategoryTypeIdentifier.SleepAnalysis)!;
             var sample = HKCategorySample.FromType(
                 catType,
-                (nint)3, // AsleepUnspecified
+                (nint)1, // AsleepUnspecified (3 is AsleepCore, which only exists on iOS 16+)
                 (NSDate)result.Start.LocalDateTime,
                 (NSDate)result.End.LocalDateTime,
                 metadata
@@ -743,7 +711,7 @@ public class HealthService : IHealthService
         if (!OperatingSystem.IsIOSVersionAtLeast(12))
             return AccessState.NotSupported;
 
-        if (!HKHealthStore.IsHealthDataAvailable)
+        if (!HKHealthStore.IsHealthDataAvailable || !IsSupported(dataType))
             return AccessState.NotSupported;
 
         using var store = new HKHealthStore();
@@ -758,6 +726,11 @@ public class HealthService : IHealthService
             return AccessState.Denied;
         return AccessState.Unknown;
     }
+
+
+    // CyclingPower was added in iOS 17
+    static bool IsSupported(DataType dataType)
+        => dataType != DataType.Power || OperatingSystem.IsIOSVersionAtLeast(17);
 
 
     static readonly HKQuantityTypeIdentifier[] nutritionTypes =
@@ -794,6 +767,8 @@ public class HealthService : IHealthService
 
     async Task<HKSample[]> QuerySamples(HKSampleType type, DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken)
     {
+        cancelToken.ThrowIfCancellationRequested();
+
         var tcs = new TaskCompletionSource<HKSample[]>();
         var predicate = HKQuery.GetPredicateForSamples(
             (NSDate)start.LocalDateTime,
@@ -809,12 +784,14 @@ public class HealthService : IHealthService
         });
 
         using var store = new HKHealthStore();
+        store.ExecuteQuery(query);
+
+        // register after executing - HealthKit does not allow a stopped query to be executed
         using var ct = cancelToken.Register(() =>
         {
             tcs.TrySetCanceled();
             store.StopQuery(query);
         });
-        store.ExecuteQuery(query);
         return await tcs.Task.ConfigureAwait(false);
     }
 
@@ -985,8 +962,9 @@ public class HealthService : IHealthService
         Add(HKQuantityTypeIdentifier.DietarySodium, gram, result.SodiumGrams);
         Add(HKQuantityTypeIdentifier.DietaryCholesterol, gram, result.CholesterolGrams);
 
+        // HealthKit cannot store a food entry without at least one nutrient
         if (samples.Count == 0)
-            return;
+            throw new ArgumentException("At least one nutrient value is required to write nutrition data", nameof(result));
 
         var metadata = TimeZoneMetadata(result.Start);
         if (!string.IsNullOrEmpty(result.Name))
@@ -1262,7 +1240,9 @@ public class HealthService : IHealthService
         DataType.FloorsClimbed => HKQuantityTypeIdentifier.FlightsClimbed,
         DataType.WheelchairPushes => HKQuantityTypeIdentifier.PushCount,
         DataType.Speed => HKQuantityTypeIdentifier.WalkingSpeed,
-        DataType.Power => HKQuantityTypeIdentifier.CyclingPower,
+        DataType.Power => OperatingSystem.IsIOSVersionAtLeast(17)
+            ? HKQuantityTypeIdentifier.CyclingPower
+            : throw new PlatformNotSupportedException("DataType.Power requires iOS 17 or later"),
         _ => throw new InvalidOperationException("Invalid Type")
     };
 
@@ -1277,6 +1257,8 @@ public class HealthService : IHealthService
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var tcs = new TaskCompletionSource<IList<T>>();
         var calendar = NSCalendar.CurrentCalendar;
 
@@ -1288,9 +1270,17 @@ public class HealthService : IHealthService
         var anchorDate = calendar.DateFromComponents(anchorComponents);
         var qtyType = HKQuantityType.Create(quantityTypeIdentifier)!;
 
+        // Buckets are aligned to the calendar, so without this the first and last bucket would also
+        // include samples from outside the requested range
+        var predicate = HKQuery.GetPredicateForSamples(
+            (NSDate)start.LocalDateTime,
+            (NSDate)end.LocalDateTime,
+            HKQueryOptions.None
+        );
+
         var query = new HKStatisticsCollectionQuery(
             qtyType,
-            null,
+            predicate,
             statsOption,
             anchorDate,
             ToNative(interval)
@@ -1312,8 +1302,10 @@ public class HealthService : IHealthService
                     {
                         try
                         {
-                            var value = transform(result);
-                            if (value != null)
+                            // a range ending exactly on a boundary also enumerates the bucket that starts there
+                            var inRange = (DateTimeOffset)result.StartDate.ToDateTime() < end;
+                            var value = inRange ? transform(result) : default;
+                            if (inRange && value != null)
                                 list.Add(value);
                         }
                         catch (Exception ex)
@@ -1327,13 +1319,14 @@ public class HealthService : IHealthService
         };
 
         using var store = new HKHealthStore();
+        store.ExecuteQuery(query);
+
+        // register after executing - HealthKit does not allow a stopped query to be executed
         using var ct = cancellationToken.Register(() =>
         {
             tcs.TrySetCanceled();
             store.StopQuery(query);
         });
-
-        store.ExecuteQuery(query);
         var result = await tcs.Task.ConfigureAwait(false);
         return result;
     }

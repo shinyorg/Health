@@ -100,9 +100,11 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
             var activity = platform.CurrentActivity
                 ?? throw new InvalidOperationException("No current activity available. Ensure permissions are requested after the activity has been created.");
 
-            permissionTcs = new TaskCompletionSource<bool>();
+            // release a request that is still waiting, otherwise its caller would never complete
+            var tcs = new TaskCompletionSource<bool>();
+            Interlocked.Exchange(ref permissionTcs, tcs)?.TrySetResult(true);
             activity.StartActivityForResult(intent, REQUEST_CODE);
-            await permissionTcs.Task.ConfigureAwait(false);
+            await tcs.Task.ConfigureAwait(false);
         }
 
         granted = await GetGrantedPermissionsAsync(client).ConfigureAwait(false);
@@ -135,39 +137,46 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var client = GetClient();
         var recordKClass = GetRecordKClass(dataType);
 
+        // cancelled when the caller stops enumerating, even if cancelToken never is
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+        var pollToken = cts.Token;
+
         _ = Task.Run(async () =>
         {
             try
             {
-                var kClass = JvmClassMappingKt.GetKotlinClass(recordKClass);
-                var tokenRequest = new ChangesTokenRequest(
-                    new List<Kotlin.Reflect.IKClass> { kClass },
-                    new List<DataOrigin>()
-                );
-                var tokenResponse = await CallSuspendAsync(
-                    cont => client.GetChangesToken(tokenRequest, cont)
-                ).ConfigureAwait(false);
-                var token = tokenResponse.ToString()!;
+                var token = await GetChangesToken(client, recordKClass, pollToken).ConfigureAwait(false);
 
-                while (!cancelToken.IsCancellationRequested)
+                while (!pollToken.IsCancellationRequested)
                 {
-                    await Task.Delay(interval, cancelToken).ConfigureAwait(false);
+                    await Task.Delay(interval, pollToken).ConfigureAwait(false);
 
-                    var changesResponse = await CallSuspendAsync(
-                        cont => client.GetChanges(token, cont)
-                    ).ConfigureAwait(false);
-
-                    var response = changesResponse.JavaCast<ChangesResponse>();
-                    foreach (var change in response.Changes)
+                    var hasMore = true;
+                    while (hasMore)
                     {
-                        if (change is UpsertionChange upsert)
+                        var changesResponse = await CallSuspendAsync(
+                            cont => client.GetChanges(token, cont),
+                            pollToken
+                        ).ConfigureAwait(false);
+
+                        var response = changesResponse.JavaCast<ChangesResponse>();
+                        if (response.ChangesTokenExpired)
                         {
-                            var result = ConvertRecord(upsert.Record, dataType);
-                            if (result != null)
-                                channel.Writer.TryWrite(result);
+                            token = await GetChangesToken(client, recordKClass, pollToken).ConfigureAwait(false);
+                            hasMore = false;
+                        }
+                        else
+                        {
+                            foreach (var upsert in response.Changes.OfType<UpsertionChange>())
+                            {
+                                var result = ConvertRecord(upsert.Record, dataType);
+                                if (result != null)
+                                    channel.Writer.TryWrite(result);
+                            }
+                            token = response.NextChangesToken;
+                            hasMore = response.HasMore;
                         }
                     }
-                    token = response.NextChangesToken;
                 }
             }
             catch (OperationCanceledException) { }
@@ -177,10 +186,31 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
                 return;
             }
             channel.Writer.TryComplete();
-        }, cancelToken);
+        }, pollToken);
 
-        await foreach (var item in channel.Reader.ReadAllAsync(cancelToken).ConfigureAwait(false))
-            yield return item;
+        try
+        {
+            await foreach (var item in channel.Reader.ReadAllAsync(cancelToken).ConfigureAwait(false))
+                yield return item;
+        }
+        finally
+        {
+            cts.Cancel();
+        }
+    }
+
+
+    static async Task<string> GetChangesToken(IHealthConnectClient client, Java.Lang.Class recordClass, CancellationToken cancelToken)
+    {
+        var request = new ChangesTokenRequest(
+            new List<Kotlin.Reflect.IKClass> { JvmClassMappingKt.GetKotlinClass(recordClass) },
+            new List<DataOrigin>()
+        );
+        var response = await CallSuspendAsync(
+            cont => client.GetChangesToken(request, cont),
+            cancelToken
+        ).ConfigureAwait(false);
+        return response.ToString()!;
     }
 
 
@@ -550,7 +580,8 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         );
 
         var response = await CallSuspendAsync(
-            cont => client.AggregateGroupByDuration(request, cont)
+            cont => client.AggregateGroupByDuration(request, cont),
+            cancelToken
         ).ConfigureAwait(false);
 
         var list = new List<BloodPressureResult>();
@@ -677,7 +708,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     public async Task<IList<SexualActivityResult>> GetSexualActivity(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<SexualActivityRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<SexualActivityRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
             var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
@@ -688,7 +719,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     public async Task<IList<OvulationTestResult>> GetOvulationTests(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<OvulationTestRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<OvulationTestRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
             var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
@@ -699,7 +730,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     public async Task<IList<CervicalMucusResult>> GetCervicalMucus(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<CervicalMucusRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<CervicalMucusRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
             var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
@@ -710,7 +741,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     public async Task<IList<IntermenstrualBleedingResult>> GetIntermenstrualBleeding(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<IntermenstrualBleedingRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<IntermenstrualBleedingRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
             var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
@@ -721,48 +752,26 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     public async Task<IList<WorkoutResult>> GetWorkouts(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<ExerciseSessionRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<ExerciseSessionRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(ConvertExercise).ToList();
     }
 
 
     public async Task<IList<NutritionResult>> GetNutrition(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var records = await ReadRecords<NutritionRecord>(start, end).ConfigureAwait(false);
+        var records = await ReadRecords<NutritionRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(ConvertNutrition).ToList();
     }
 
 
     public async Task<IList<MenstruationFlowResult>> GetMenstruationFlow(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default)
     {
-        var client = GetClient();
-        var startInstant = Instant.OfEpochMilli(start.ToUnixTimeMilliseconds())!;
-        var endInstant = Instant.OfEpochMilli(end.ToUnixTimeMilliseconds())!;
-
-        var javaClass = Java.Lang.Class.FromType(typeof(MenstruationFlowRecord));
-        var kClass = JvmClassMappingKt.GetKotlinClass(javaClass);
-        var request = new ReadRecordsRequest(
-            kClass,
-            TimeRangeFilter.Between(startInstant, endInstant),
-            new List<DataOrigin>(),
-            true,
-            MAX_PAGE_SIZE,
-            null!
-        );
-
-        var response = await CallSuspendAsync(
-            cont => client.ReadRecords(request, cont)
-        ).ConfigureAwait(false);
-
-        var readResponse = response.JavaCast<ReadRecordsResponse>();
-        var list = new List<MenstruationFlowResult>();
-        foreach (var item in readResponse.Records)
+        var records = await ReadRecords<MenstruationFlowRecord>(start, end, cancelToken).ConfigureAwait(false);
+        return records.Select(r =>
         {
-            var record = (MenstruationFlowRecord)item!;
-            var time = DateTimeOffset.FromUnixTimeMilliseconds(record.Time.ToEpochMilli());
-            list.Add(new MenstruationFlowResult(time, time, FromNativeFlow(record.Flow)));
-        }
-        return list;
+            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            return new MenstruationFlowResult(t, t, FromNativeFlow(r.Flow));
+        }).ToList();
     }
 
 
@@ -770,20 +779,23 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     {
         var client = GetClient();
         var startInstant = Instant.OfEpochMilli(result.Start.ToUnixTimeMilliseconds())!;
-        var endInstant = Instant.OfEpochMilli(result.End.ToUnixTimeMilliseconds())!;
+        // sleep is nothing but its duration, so an empty session is left for Health Connect to reject
+        var endInstant = result.DataType == DataType.SleepDuration
+            ? Instant.OfEpochMilli(result.End.ToUnixTimeMilliseconds())!
+            : ToEndInstant(result.Start, result.End);
         var zoneOffset = ZoneOffset.OfTotalSeconds((int)result.Start.Offset.TotalSeconds)!;
         var metadata = Metadata.UnknownRecordingMethod();
 
         Java.Lang.Object record = result.DataType switch
         {
-            DataType.StepCount => new StepsRecord(startInstant, zoneOffset, endInstant, zoneOffset, (long)result.Value, metadata),
-            DataType.HeartRate => CreateHeartRateRecord(startInstant, zoneOffset, endInstant, (long)result.Value, metadata),
+            DataType.StepCount => new StepsRecord(startInstant, zoneOffset, endInstant, zoneOffset, ToCount(result.Value), metadata),
+            DataType.HeartRate => CreateHeartRateRecord(startInstant, zoneOffset, endInstant, ToCount(result.Value), metadata),
             DataType.Calories => new TotalCaloriesBurnedRecord(startInstant, zoneOffset, endInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Energy.InvokeKilocalories(result.Value), metadata),
             DataType.Distance => new DistanceRecord(startInstant, zoneOffset, endInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Length.InvokeMeters(result.Value), metadata),
             DataType.Weight => new WeightRecord(startInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Mass.InvokeKilograms(result.Value), metadata),
             DataType.Height => new HeightRecord(startInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Length.InvokeMeters(result.Value), metadata),
             DataType.BodyFatPercentage => new BodyFatRecord(startInstant, zoneOffset, new AndroidX.Health.Connect.Client.Units.Percentage(result.Value), metadata),
-            DataType.RestingHeartRate => new RestingHeartRateRecord(startInstant, zoneOffset, (long)result.Value, metadata),
+            DataType.RestingHeartRate => new RestingHeartRateRecord(startInstant, zoneOffset, ToCount(result.Value), metadata),
             DataType.OxygenSaturation => new OxygenSaturationRecord(startInstant, zoneOffset, new AndroidX.Health.Connect.Client.Units.Percentage(result.Value), metadata),
             DataType.SleepDuration => new SleepSessionRecord(startInstant, zoneOffset, endInstant, zoneOffset, metadata, null, null, new List<SleepSessionRecord.Stage>()),
             DataType.Hydration => new HydrationRecord(startInstant, zoneOffset, endInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Volume.InvokeLiters(result.Value), metadata),
@@ -797,7 +809,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
             DataType.BasalEnergyBurned => new BasalMetabolicRateRecord(startInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Power.InvokeKilocaloriesPerDay(result.Value), metadata),
             DataType.ActiveEnergyBurned => new ActiveCaloriesBurnedRecord(startInstant, zoneOffset, endInstant, zoneOffset, AndroidX.Health.Connect.Client.Units.Energy.InvokeKilocalories(result.Value), metadata),
             DataType.FloorsClimbed => new FloorsClimbedRecord(startInstant, zoneOffset, endInstant, zoneOffset, result.Value, metadata),
-            DataType.WheelchairPushes => new WheelchairPushesRecord(startInstant, zoneOffset, endInstant, zoneOffset, (long)result.Value, metadata),
+            DataType.WheelchairPushes => new WheelchairPushesRecord(startInstant, zoneOffset, endInstant, zoneOffset, ToCount(result.Value), metadata),
             DataType.Speed => new SpeedRecord(startInstant, zoneOffset, endInstant, zoneOffset, new List<SpeedRecord.Sample> { new SpeedRecord.Sample(startInstant, AndroidX.Health.Connect.Client.Units.Velocity.InvokeMetersPerSecond(result.Value)) }, metadata),
             DataType.Power => new PowerRecord(startInstant, zoneOffset, endInstant, zoneOffset, new List<PowerRecord.Sample> { new PowerRecord.Sample(startInstant, AndroidX.Health.Connect.Client.Units.Power.InvokeWatts(result.Value)) }, metadata),
             _ => throw new InvalidOperationException($"Unsupported data type for writing: {result.DataType}")
@@ -904,7 +916,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     {
         var client = GetClient();
         var startInstant = Instant.OfEpochMilli(result.Start.ToUnixTimeMilliseconds())!;
-        var endInstant = Instant.OfEpochMilli(result.End.ToUnixTimeMilliseconds())!;
+        var endInstant = ToEndInstant(result.Start, result.End);
         var zoneOffset = ZoneOffset.OfTotalSeconds((int)result.Start.Offset.TotalSeconds)!;
 
         AndroidX.Health.Connect.Client.Units.Mass? Grams(double? v)
@@ -965,7 +977,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     }
 
 
-    async Task<IList<TRecord>> ReadRecords<TRecord>(DateTimeOffset start, DateTimeOffset end) where TRecord : Java.Lang.Object
+    async Task<IList<TRecord>> ReadRecords<TRecord>(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken) where TRecord : Java.Lang.Object
     {
         var client = GetClient();
         var startInstant = Instant.OfEpochMilli(start.ToUnixTimeMilliseconds())!;
@@ -973,20 +985,33 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
         var javaClass = Java.Lang.Class.FromType(typeof(TRecord));
         var kClass = JvmClassMappingKt.GetKotlinClass(javaClass);
-        var request = new ReadRecordsRequest(
-            kClass,
-            TimeRangeFilter.Between(startInstant, endInstant),
-            new List<DataOrigin>(),
-            true,
-            MAX_PAGE_SIZE,
-            null!
-        );
-
-        var response = await CallSuspendAsync(cont => client.ReadRecords(request, cont)).ConfigureAwait(false);
-        var readResponse = response.JavaCast<ReadRecordsResponse>();
         var list = new List<TRecord>();
-        foreach (var item in readResponse.Records)
-            list.Add((TRecord)item!);
+        string? pageToken = null;
+
+        do
+        {
+            var request = new ReadRecordsRequest(
+                kClass,
+                TimeRangeFilter.Between(startInstant, endInstant),
+                new List<DataOrigin>(),
+                true,
+                MAX_PAGE_SIZE,
+                pageToken
+            );
+
+            var response = await CallSuspendAsync(
+                cont => client.ReadRecords(request, cont),
+                cancelToken
+            ).ConfigureAwait(false);
+
+            var readResponse = response.JavaCast<ReadRecordsResponse>();
+            foreach (var item in readResponse.Records)
+                list.Add((TRecord)item!);
+
+            pageToken = readResponse.PageToken;
+        }
+        while (!string.IsNullOrEmpty(pageToken));
+
         return list;
     }
 
@@ -1161,6 +1186,20 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     };
 
 
+    // Health Connect requires interval records to end after they start, while a value logged at a single
+    // moment has the same start and end. Use the shortest interval it can store for those.
+    static Instant ToEndInstant(DateTimeOffset start, DateTimeOffset end)
+    {
+        var startMillis = start.ToUnixTimeMilliseconds();
+        var endMillis = end.ToUnixTimeMilliseconds();
+        return Instant.OfEpochMilli(endMillis == startMillis ? endMillis + 1 : endMillis)!;
+    }
+
+
+    // Health Connect stores these values as whole numbers
+    static long ToCount(double value) => (long)Math.Round(value, MidpointRounding.AwayFromZero);
+
+
     static HeartRateRecord CreateHeartRateRecord(Instant start, ZoneOffset offset, Instant end, long bpm, Metadata metadata)
     {
         var samples = new List<HeartRateRecord.Sample> { new HeartRateRecord.Sample(start, bpm) };
@@ -1219,7 +1258,8 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         );
 
         var response = await CallSuspendAsync(
-            cont => client.AggregateGroupByDuration(request, cont)
+            cont => client.AggregateGroupByDuration(request, cont),
+            cancelToken
         ).ConfigureAwait(false);
 
         var list = new List<NumericHealthResult>();
@@ -1244,34 +1284,10 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         Func<TRecord, Instant> extractTime,
         CancellationToken cancelToken) where TRecord : Java.Lang.Object
     {
-        var client = GetClient();
-        var startInstant = Instant.OfEpochMilli(start.ToUnixTimeMilliseconds())!;
-        var endInstant = Instant.OfEpochMilli(end.ToUnixTimeMilliseconds())!;
-
-        var javaClass = Java.Lang.Class.FromType(typeof(TRecord));
-        var kClass = JvmClassMappingKt.GetKotlinClass(javaClass);
-        var request = new ReadRecordsRequest(
-            kClass,
-            TimeRangeFilter.Between(startInstant, endInstant),
-            new List<DataOrigin>(),
-            true,
-            MAX_PAGE_SIZE,
-            null!
-        );
-
-        var response = await CallSuspendAsync(
-            cont => client.ReadRecords(request, cont)
-        ).ConfigureAwait(false);
-
-        var readResponse = response.JavaCast<ReadRecordsResponse>();
-        var records = new List<(DateTimeOffset Time, double Value)>();
-        foreach (var item in readResponse.Records)
-        {
-            var record = (TRecord)item!;
-            var time = extractTime(record);
-            var dto = DateTimeOffset.FromUnixTimeMilliseconds(time.ToEpochMilli());
-            records.Add((dto, extractValue(record)));
-        }
+        var items = await ReadRecords<TRecord>(start, end, cancelToken).ConfigureAwait(false);
+        var records = items
+            .Select(r => (Time: DateTimeOffset.FromUnixTimeMilliseconds(extractTime(r).ToEpochMilli()), Value: extractValue(r)))
+            .ToList();
 
         var buckets = GenerateBuckets(start, end, interval);
         var list = new List<NumericHealthResult>();
@@ -1433,7 +1449,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     }
 
 
-    static Task<Java.Lang.Object> CallSuspendAsync(Func<IContinuation, Java.Lang.Object?> suspendFunction)
+    static Task<Java.Lang.Object> CallSuspendAsync(Func<IContinuation, Java.Lang.Object?> suspendFunction, CancellationToken cancelToken = default)
     {
         var tcs = new TaskCompletionSource<Java.Lang.Object>();
         var continuation = new SuspendContinuation(tcs);
@@ -1442,7 +1458,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         if (immediateResult != null && !IsCoroutineSuspended(immediateResult))
             SuspendContinuation.Complete(tcs, immediateResult);
 
-        return tcs.Task;
+        return tcs.Task.WaitAsync(cancelToken);
     }
 
 

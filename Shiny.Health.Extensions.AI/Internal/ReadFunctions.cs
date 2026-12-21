@@ -28,7 +28,7 @@ sealed class GetMetricFunction : HealthAIFunctionBase
             },
             "metric"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var slug = GetString(arguments, "metric");
         if (slug is null || !this.bySlug.TryGetValue(slug, out var info))
@@ -36,6 +36,7 @@ sealed class GetMetricFunction : HealthAIFunctionBase
 
         var end = GetDate(arguments, "end", DateTimeOffset.Now);
         var start = GetDate(arguments, "start", end.AddDays(-1));
+        EnsureStartBeforeEnd(start, end);
         var interval = GetInterval(arguments, "interval", Interval.Days);
 
         var results = await info.Read(this.Health, start, end, interval, cancellationToken).ConfigureAwait(false);
@@ -72,10 +73,11 @@ sealed class GetBloodPressureFunction : HealthAIFunctionBase
             ["interval"] = SchemaJson.Interval()
         }));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var end = GetDate(arguments, "end", DateTimeOffset.Now);
         var start = GetDate(arguments, "start", end.AddDays(-1));
+        EnsureStartBeforeEnd(start, end);
         var interval = GetInterval(arguments, "interval", Interval.Days);
 
         var results = await this.Health.GetBloodPressure(start, end, interval, cancellationToken).ConfigureAwait(false);
@@ -119,11 +121,12 @@ sealed class GetCycleRecordsFunction : HealthAIFunctionBase
             },
             "kind"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var kind = GetString(arguments, "kind");
         var end = GetDate(arguments, "end", DateTimeOffset.Now);
         var start = GetDate(arguments, "start", end.AddMonths(-1));
+        EnsureStartBeforeEnd(start, end);
 
         var records = new JsonArray();
         switch (kind)
@@ -177,10 +180,11 @@ sealed class GetWorkoutsFunction : HealthAIFunctionBase
             ["end"] = SchemaJson.Date("End")
         }));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var end = GetDate(arguments, "end", DateTimeOffset.Now);
         var start = GetDate(arguments, "start", end.AddDays(-7));
+        EnsureStartBeforeEnd(start, end);
 
         var list = new JsonArray();
         foreach (var w in await this.Health.GetWorkouts(start, end, cancellationToken).ConfigureAwait(false))
@@ -214,10 +218,11 @@ sealed class GetNutritionFunction : HealthAIFunctionBase
             ["end"] = SchemaJson.Date("End")
         }));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var end = GetDate(arguments, "end", DateTimeOffset.Now);
         var start = GetDate(arguments, "start", end.AddDays(-1));
+        EnsureStartBeforeEnd(start, end);
 
         var list = new JsonArray();
         foreach (var n in await this.Health.GetNutrition(start, end, cancellationToken).ConfigureAwait(false))

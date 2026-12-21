@@ -11,6 +11,7 @@ Apple HealthKit and Android Health Connect for your .NET MAUI apps.
 * Query body metrics (weight, height, body fat, lean body mass) and vitals (blood pressure, oxygen saturation, blood glucose, body temperature, respiratory rate, VO2 max)
 * Query lifestyle (sleep duration, hydration, nutrition) and workouts/exercise sessions
 * Reproductive & cycle tracking (menstruation flow, sexual activity, ovulation tests, cervical mucus, intermenstrual bleeding)
+* Writes keep the time zone offset of the reading (`HKMetadataKey.TimeZone` on iOS, the record's zone offset on Android)
 * Permission management for both platforms with read/write support
 * Targets .NET 11 (`net11.0`, `net11.0-ios`, `net11.0-android`) — iOS 15.0+ and Android API 28+
 
@@ -89,6 +90,9 @@ await health.Write(new NumericHealthResult(DataType.Hydration, start, end, 0.5))
 // write blood pressure
 await health.Write(new BloodPressureResult(DateTimeOffset.Now, DateTimeOffset.Now, 120.0, 80.0)); // mmHg
 
+// The offset of Start is stored with every write as the zone the reading was taken in.
+// Use DateTimeOffset.Now, or the original offset for past readings - DateTimeOffset.UtcNow records the reading as GMT
+
 // --- Observing Real-Time Changes ---
 
 // observe heart rate changes as they arrive
@@ -107,6 +111,8 @@ await foreach (var result in health.Observe(DataType.StepCount, pollingInterval:
         Console.WriteLine($"Steps: {numeric.Value}");
 }
 ```
+
+> On iOS, `DataType.Power` requires iOS 17+, and writing nutrition requires at least one nutrient value.
 
 ## Supported Metrics
 

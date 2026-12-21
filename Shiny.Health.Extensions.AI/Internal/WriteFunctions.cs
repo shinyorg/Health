@@ -16,7 +16,8 @@ sealed class WriteMetricFunction : HealthAIFunctionBase
     static string BuildDescription(IReadOnlyList<NumericMetricInfo> metrics)
         => "Record a numeric health metric value. Writable metrics (with units): "
            + string.Join(", ", metrics.Select(m => $"{m.Slug} ({m.Unit})")) + ". "
-           + "For ranged metrics (e.g. step_count) provide start and end; otherwise the value is logged at 'start'.";
+           + "For ranged metrics (e.g. step_count) provide start and end; otherwise the value is logged at 'start'. "
+           + "sleep_duration requires start and end, and its value is taken from them.";
 
     static JsonElement BuildSchema(IReadOnlyList<NumericMetricInfo> metrics)
         => SchemaJson.ToElement(SchemaJson.Object(
@@ -29,7 +30,7 @@ sealed class WriteMetricFunction : HealthAIFunctionBase
             },
             "metric", "value"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var slug = GetString(arguments, "metric");
         if (slug is null || !this.bySlug.TryGetValue(slug, out var info))
@@ -41,6 +42,10 @@ sealed class WriteMetricFunction : HealthAIFunctionBase
 
         var start = GetDate(arguments, "start", DateTimeOffset.Now);
         var end = GetDate(arguments, "end", start);
+        if (info.Type == DataType.SleepDuration)
+            EnsureStartBeforeEnd(start, end);
+        else if (end < start)
+            return new JsonObject { ["error"] = "'end' must not be before 'start'." };
 
         await this.Health.Write(new NumericHealthResult(info.Type, start, end, value.Value), cancellationToken).ConfigureAwait(false);
         return new JsonObject { ["success"] = true, ["metric"] = info.Slug, ["value"] = value.Value, ["start"] = Iso(start), ["end"] = Iso(end) };
@@ -64,7 +69,7 @@ sealed class WriteBloodPressureFunction : HealthAIFunctionBase
             },
             "systolic", "diastolic"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         var systolic = GetDouble(arguments, "systolic");
         var diastolic = GetDouble(arguments, "diastolic");
@@ -96,7 +101,7 @@ sealed class WriteMenstruationFlowFunction : HealthAIFunctionBase
             },
             "flow"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (!EnumSlugs.TryParse<MenstrualFlow>(GetString(arguments, "flow"), out var flow))
             return new JsonObject { ["error"] = "'flow' is required and must be one of: " + string.Join(", ", EnumSlugs.Slugs<MenstrualFlow>()) + "." };
@@ -131,15 +136,14 @@ sealed class WriteWorkoutFunction : HealthAIFunctionBase
             },
             "workout", "start", "end"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (!EnumSlugs.TryParse<WorkoutType>(GetString(arguments, "workout"), out var workout))
             return new JsonObject { ["error"] = "'workout' is required and must be a known activity type." };
 
-        var start = GetDate(arguments, "start", DateTimeOffset.MinValue);
-        var end = GetDate(arguments, "end", DateTimeOffset.MinValue);
-        if (start == DateTimeOffset.MinValue || end == DateTimeOffset.MinValue)
-            return new JsonObject { ["error"] = "'start' and 'end' are required." };
+        var start = GetRequiredDate(arguments, "start");
+        var end = GetRequiredDate(arguments, "end");
+        EnsureStartBeforeEnd(start, end);
 
         var energy = GetDouble(arguments, "total_energy_kilocalories");
         var distance = GetDouble(arguments, "total_distance_meters");
@@ -178,16 +182,16 @@ sealed class WriteNutritionFunction : HealthAIFunctionBase
             },
             "start", "end"));
 
-    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override async ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        var start = GetDate(arguments, "start", DateTimeOffset.MinValue);
-        var end = GetDate(arguments, "end", DateTimeOffset.MinValue);
-        if (start == DateTimeOffset.MinValue || end == DateTimeOffset.MinValue)
-            return new JsonObject { ["error"] = "'start' and 'end' are required." };
+        var start = GetRequiredDate(arguments, "start");
+        var end = GetRequiredDate(arguments, "end");
+        if (end < start)
+            return new JsonObject { ["error"] = "'end' must not be before 'start'." };
 
         EnumSlugs.TryParse<MealType>(GetString(arguments, "meal"), out var meal); // defaults to Unknown
 
-        await this.Health.Write(new NutritionResult(
+        var result = new NutritionResult(
             start, end, meal,
             GetString(arguments, "name"),
             GetDouble(arguments, "energy_kilocalories"),
@@ -198,7 +202,17 @@ sealed class WriteNutritionFunction : HealthAIFunctionBase
             GetDouble(arguments, "sugar_grams"),
             GetDouble(arguments, "sodium_grams"),
             GetDouble(arguments, "cholesterol_grams")
-        ), cancellationToken).ConfigureAwait(false);
+        );
+
+        double?[] nutrients =
+        [
+            result.EnergyKilocalories, result.ProteinGrams, result.CarbohydratesGrams, result.TotalFatGrams,
+            result.FiberGrams, result.SugarGrams, result.SodiumGrams, result.CholesterolGrams
+        ];
+        if (nutrients.All(x => x is null))
+            return new JsonObject { ["error"] = "At least one nutrient value is required." };
+
+        await this.Health.Write(result, cancellationToken).ConfigureAwait(false);
 
         return new JsonObject { ["success"] = true, ["meal"] = EnumSlugs.ToSlug(meal.ToString()), ["start"] = Iso(start), ["end"] = Iso(end) };
     }

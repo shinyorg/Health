@@ -45,7 +45,7 @@ static class SchemaJson
     public static JsonObject Date(string role) => new()
     {
         ["type"] = "string",
-        ["description"] = $"{role} of the time range as an ISO-8601 date or datetime (e.g. \"2026-06-14\" or \"2026-06-14T08:00:00Z\")."
+        ["description"] = $"{role} of the time range as an ISO-8601 date or datetime (e.g. \"2026-06-14\", \"2026-06-14T08:00:00\" or \"2026-06-14T08:00:00-04:00\"). Without an offset it is the user's local time; a date alone means midnight at the start of that day."
     };
 
     public static JsonObject Interval() => String(

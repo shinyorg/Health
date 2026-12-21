@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace Shiny.Health.Extensions.AI.Internal;
@@ -26,6 +27,21 @@ abstract class HealthAIFunctionBase : AIFunction
     public override string Name => this.name;
     public override string Description => this.description;
     public override JsonElement JsonSchema => this.schema;
+
+    protected sealed override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.InvokeToolAsync(arguments, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidToolArgumentException ex)
+        {
+            // hand the reason back to the LLM so it can correct the call
+            return new JsonObject { ["error"] = ex.Message };
+        }
+    }
+
+    protected abstract ValueTask<object?> InvokeToolAsync(AIFunctionArguments arguments, CancellationToken cancellationToken);
 
     protected static string? GetString(AIFunctionArguments args, string key)
     {
@@ -68,13 +84,30 @@ abstract class HealthAIFunctionBase : AIFunction
     }
 
     protected static DateTimeOffset GetDate(AIFunctionArguments args, string key, DateTimeOffset fallback)
+        => TryGetDate(args, key) ?? fallback;
+
+    protected static DateTimeOffset GetRequiredDate(AIFunctionArguments args, string key)
+        => TryGetDate(args, key) ?? throw new InvalidToolArgumentException($"'{key}' is required.");
+
+    static DateTimeOffset? TryGetDate(AIFunctionArguments args, string key)
     {
         var s = GetString(args, key);
         if (string.IsNullOrWhiteSpace(s))
-            return fallback;
-        return DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto)
-            ? dto
-            : fallback;
+            return null;
+
+        // Never fall back on a bad value - a write would be recorded at the wrong time
+        if (!DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var dto))
+            throw new InvalidToolArgumentException($"'{key}' is not a valid ISO-8601 date or datetime: '{s}'.");
+
+        // LLMs tend to send UTC whatever the user's zone is. The offset is stored with the reading as the
+        // zone it was taken in, so use the local offset for the same instant.
+        return dto.Offset == TimeSpan.Zero ? dto.ToLocalTime() : dto;
+    }
+
+    protected static void EnsureStartBeforeEnd(DateTimeOffset start, DateTimeOffset end)
+    {
+        if (start >= end)
+            throw new InvalidToolArgumentException("'start' must be before 'end'.");
     }
 
     protected static Interval GetInterval(AIFunctionArguments args, string key, Interval fallback)
@@ -91,3 +124,6 @@ abstract class HealthAIFunctionBase : AIFunction
 
     protected static string Iso(DateTimeOffset dto) => dto.ToString("o", CultureInfo.InvariantCulture);
 }
+
+/// <summary>An argument supplied by the LLM is missing or invalid; the message is returned to the LLM.</summary>
+sealed class InvalidToolArgumentException(string message) : Exception(message);

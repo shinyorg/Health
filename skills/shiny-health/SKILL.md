@@ -164,7 +164,7 @@ Shiny Health provides:
 - Time-bucketed aggregate queries at minute, hour, or day intervals
 - Permission management with read/write granularity via `PermissionType`
 - AOT-compatible implementation (no .NET reflection)
-- Targets .NET 11 only (`net11.0`, `net11.0-ios`, `net11.0-android`); minimum iOS 15.0 and Android API 28. `Shiny.Health.Extensions.AI` targets `net11.0`. Apps still on .NET 10 must stay on Shiny.Health 2.0.x
+- Targets .NET 11 only (`net11.0`, `net11.0-ios`, `net11.0-android`); minimum iOS 15.0 and Android API 28. `Shiny.Health.Extensions.AI` targets `net11.0`. Apps still on .NET 10 must stay on Shiny.Health 2.0.2 (not 2.1.0, which lacks an Android permissions fix)
 
 ## Setup
 
@@ -710,12 +710,17 @@ await foreach (var result in health.Observe(DataType.HeartRate, pollingInterval:
 ### iOS
 - `Observe` uses `HKAnchoredObjectQuery` for push-based real-time updates (no polling needed)
 - HealthKit requires a real device (not simulator) for most data types
-- `RequestPermissions` on iOS does NOT tell you if the user denied access (Apple privacy policy) - it may return `true` even when denied
+- `RequestPermissions` on iOS does NOT tell you if the user denied access (Apple privacy policy) - it may return `true` even when denied - read-only requests always report `true` once the prompt has been handled, while requests that include `Write` report the real write status
+- `Observe` also delivers samples that are saved late (watch sync, overnight sleep) as long as they ended within the last 7 days
+- `DataType.Power` needs iOS 17+; on older versions `RequestPermissions` reports `false` and reading or writing it throws `PlatformNotSupportedException`
+- `Write(NutritionResult)` throws `ArgumentException` when no nutrient value is set - HealthKit cannot store a food entry without one
 - Sleep data uses `HKCategoryTypeIdentifier.SleepAnalysis` (category type, not quantity type) - the library handles this internally
 - Blood pressure requires permissions for both systolic and diastolic types - the library handles this automatically
 - Percentage values (body fat, O2 saturation) are returned as 0-100, not 0-1
+- Every `Write` stores the zone of `Start` in `HKMetadataKey.TimeZone`: the device's zone identifier when its offset matches at that date, otherwise a fixed-offset zone such as `GMT+0900`. Reads do not use the key - results come back in the device's zone
 
 ### Android
+- Every `Write` stores the offset of `Start` as the Health Connect record's zone offset. Reads do not use it - results come back with a UTC offset
 - `Observe` uses Health Connect change tokens with polling (default 5s interval, configurable via `pollingInterval` parameter)
 - The Health Connect app must be installed on the device
 - Body fat percentage and oxygen saturation use `ReadRecords` instead of aggregate queries (Health Connect does not provide aggregate metrics for these types)
@@ -747,7 +752,8 @@ await foreach (var result in health.Observe(DataType.HeartRate, pollingInterval:
 5. **Sum vs Average** - Use `.Sum()` for cumulative metrics (steps, calories, distance, hydration, sleep) and `.Average()` for point-in-time metrics (heart rate, weight, height, body fat, O2 sat, resting HR)
 6. **Blood pressure is special** - It returns `BloodPressureResult` (not `NumericHealthResult`) with separate `Systolic` and `Diastolic` values
 7. **Menstruation flow is special** - It is categorical and event-based: use `MenstruationFlowResult`/`MenstrualFlow`, read with `GetMenstruationFlow(start, end)` (no `Interval`), and remember `None`/`IsCycleStart` are iOS-only
-8. **Register early** - Call `AddHealthIntegration()` in `MauiProgram.cs` during app startup
+8. **Write with the local offset** - The offset of `Start` is stored as the zone the reading was taken in. Use `DateTimeOffset.Now` (or the original offset for past readings), not `DateTimeOffset.UtcNow`, which records the reading as GMT
+9. **Register early** - Call `AddHealthIntegration()` in `MauiProgram.cs` during app startup
 
 ## AI Tool Integration (Shiny.Health.Extensions.AI)
 
@@ -781,7 +787,7 @@ Key types:
 - `HealthAICapabilities` `[Flags]` — `None`, `Read` (default), `Write`, `ReadWrite`.
 - `HealthAITools` — resolve from DI; `.Tools` is `IReadOnlyList<AITool>`.
 
-Generated tools (only for opted-in areas; enum args constrained to what you allowed): `get_health_metric`, `write_health_metric`, `get_blood_pressure`, `write_blood_pressure`, `get_cycle_records` (`kind` enum), `write_menstruation_flow`, `get_workouts`, `write_workout`, `get_nutrition`, `write_nutrition`. Dates are ISO-8601; `interval` is `minutes`/`hours`/`days`.
+Generated tools (only for opted-in areas; enum args constrained to what you allowed): `get_health_metric`, `write_health_metric`, `get_blood_pressure`, `write_blood_pressure`, `get_cycle_records` (`kind` enum), `write_menstruation_flow`, `get_workouts`, `write_workout`, `get_nutrition`, `write_nutrition`. Dates are ISO-8601 and are local time unless they carry an offset; an invalid date returns an error to the LLM instead of being replaced. `interval` is `minutes`/`hours`/`days`.
 
 > The AI tools assume permissions are already granted — they do **not** trigger the platform permission UI (needs a foreground activity). Call `IHealthService.RequestPermissions(...)` from the app before invoking the agent.
 
