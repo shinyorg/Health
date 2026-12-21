@@ -717,10 +717,10 @@ await foreach (var result in health.Observe(DataType.HeartRate, pollingInterval:
 - Sleep data uses `HKCategoryTypeIdentifier.SleepAnalysis` (category type, not quantity type) - the library handles this internally
 - Blood pressure requires permissions for both systolic and diastolic types - the library handles this automatically
 - Percentage values (body fat, O2 saturation) are returned as 0-100, not 0-1
-- Every `Write` stores the zone of `Start` in `HKMetadataKey.TimeZone`: the device's zone identifier when its offset matches at that date, otherwise a fixed-offset zone such as `GMT+0900`. Reads do not use the key - results come back in the device's zone
+- Every `Write` stores the zone of `Start` in `HKMetadataKey.TimeZone`: the device's zone identifier when its offset matches at that date, otherwise a fixed-offset zone such as `GMT+0900`. Individual records (cycle data, workouts, nutrition, `Observe`) are returned in that zone, or the device's zone if none was stored. Bucketed results are always in the device's zone
 
 ### Android
-- Every `Write` stores the offset of `Start` as the Health Connect record's zone offset. Reads do not use it - results come back with a UTC offset
+- Every `Write` stores the offset of `Start` as the Health Connect record's zone offset. Individual records (cycle data, workouts, nutrition, `Observe`) are returned with that offset, or the device's zone if none was stored. Bucketed results are not tied to a recorded zone, so convert them with `ToLocalTime()` before display
 - `Observe` uses Health Connect change tokens with polling (default 5s interval, configurable via `pollingInterval` parameter)
 - The Health Connect app must be installed on the device
 - Body fat percentage and oxygen saturation use `ReadRecords` instead of aggregate queries (Health Connect does not provide aggregate metrics for these types)

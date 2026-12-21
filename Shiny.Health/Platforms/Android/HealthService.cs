@@ -260,8 +260,8 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
             case DataType.StepCount when obj is StepsRecord steps:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(steps.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(steps.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(steps.StartTime, steps.StartZoneOffset),
+                    ToDateTimeOffset(steps.EndTime, steps.EndZoneOffset),
                     steps.Count
                 );
 
@@ -271,45 +271,45 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
                     : 0;
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(hr.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(hr.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(hr.StartTime, hr.StartZoneOffset),
+                    ToDateTimeOffset(hr.EndTime, hr.EndZoneOffset),
                     avgBpm
                 );
 
             case DataType.Calories when obj is TotalCaloriesBurnedRecord cal:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(cal.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(cal.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(cal.StartTime, cal.StartZoneOffset),
+                    ToDateTimeOffset(cal.EndTime, cal.EndZoneOffset),
                     cal.Energy.Kilocalories
                 );
 
             case DataType.Distance when obj is DistanceRecord dist:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(dist.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(dist.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(dist.StartTime, dist.StartZoneOffset),
+                    ToDateTimeOffset(dist.EndTime, dist.EndZoneOffset),
                     dist.Distance.Meters
                 );
 
             case DataType.Weight when obj is WeightRecord weight:
-                var wTime = DateTimeOffset.FromUnixTimeMilliseconds(weight.Time.ToEpochMilli());
+                var wTime = ToDateTimeOffset(weight.Time, weight.ZoneOffset);
                 return new NumericHealthResult(dataType, wTime, wTime, weight.Weight.Kilograms);
 
             case DataType.Height when obj is HeightRecord height:
-                var hTime = DateTimeOffset.FromUnixTimeMilliseconds(height.Time.ToEpochMilli());
+                var hTime = ToDateTimeOffset(height.Time, height.ZoneOffset);
                 return new NumericHealthResult(dataType, hTime, hTime, height.Height.Meters);
 
             case DataType.BodyFatPercentage when obj is BodyFatRecord bf:
-                var bfTime = DateTimeOffset.FromUnixTimeMilliseconds(bf.Time.ToEpochMilli());
+                var bfTime = ToDateTimeOffset(bf.Time, bf.ZoneOffset);
                 return new NumericHealthResult(dataType, bfTime, bfTime, bf.Percentage.Value);
 
             case DataType.RestingHeartRate when obj is RestingHeartRateRecord rhr:
-                var rhrTime = DateTimeOffset.FromUnixTimeMilliseconds(rhr.Time.ToEpochMilli());
+                var rhrTime = ToDateTimeOffset(rhr.Time, rhr.ZoneOffset);
                 return new NumericHealthResult(dataType, rhrTime, rhrTime, rhr.BeatsPerMinute);
 
             case DataType.BloodPressure when obj is BloodPressureRecord bp:
-                var bpTime = DateTimeOffset.FromUnixTimeMilliseconds(bp.Time.ToEpochMilli());
+                var bpTime = ToDateTimeOffset(bp.Time, bp.ZoneOffset);
                 return new BloodPressureResult(
                     bpTime, bpTime,
                     bp.Systolic.MillimetersOfMercury,
@@ -317,72 +317,72 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
                 );
 
             case DataType.OxygenSaturation when obj is OxygenSaturationRecord o2:
-                var o2Time = DateTimeOffset.FromUnixTimeMilliseconds(o2.Time.ToEpochMilli());
+                var o2Time = ToDateTimeOffset(o2.Time, o2.ZoneOffset);
                 return new NumericHealthResult(dataType, o2Time, o2Time, o2.Percentage.Value);
 
             case DataType.SleepDuration when obj is SleepSessionRecord sleep:
-                var sleepStart = DateTimeOffset.FromUnixTimeMilliseconds(sleep.StartTime.ToEpochMilli());
-                var sleepEnd = DateTimeOffset.FromUnixTimeMilliseconds(sleep.EndTime.ToEpochMilli());
+                var sleepStart = ToDateTimeOffset(sleep.StartTime, sleep.StartZoneOffset);
+                var sleepEnd = ToDateTimeOffset(sleep.EndTime, sleep.EndZoneOffset);
                 var hours = (sleepEnd - sleepStart).TotalHours;
                 return new NumericHealthResult(dataType, sleepStart, sleepEnd, hours);
 
             case DataType.Hydration when obj is HydrationRecord hydration:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(hydration.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(hydration.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(hydration.StartTime, hydration.StartZoneOffset),
+                    ToDateTimeOffset(hydration.EndTime, hydration.EndZoneOffset),
                     hydration.Volume.Liters
                 );
 
             case DataType.MenstruationFlow when obj is MenstruationFlowRecord menstruation:
-                var mTime = DateTimeOffset.FromUnixTimeMilliseconds(menstruation.Time.ToEpochMilli());
+                var mTime = ToDateTimeOffset(menstruation.Time, menstruation.ZoneOffset);
                 return new MenstruationFlowResult(mTime, mTime, FromNativeFlow(menstruation.Flow));
 
             case DataType.BloodGlucose when obj is BloodGlucoseRecord glucose:
-                return PointResult(dataType, glucose.Time, glucose.Level.MilligramsPerDeciliter);
+                return PointResult(dataType, glucose.Time, glucose.ZoneOffset, glucose.Level.MilligramsPerDeciliter);
 
             case DataType.BodyTemperature when obj is BodyTemperatureRecord temp:
-                return PointResult(dataType, temp.Time, temp.Temperature.Celsius);
+                return PointResult(dataType, temp.Time, temp.ZoneOffset, temp.Temperature.Celsius);
 
             case DataType.BasalBodyTemperature when obj is BasalBodyTemperatureRecord basalTemp:
-                return PointResult(dataType, basalTemp.Time, basalTemp.Temperature.Celsius);
+                return PointResult(dataType, basalTemp.Time, basalTemp.ZoneOffset, basalTemp.Temperature.Celsius);
 
             case DataType.RespiratoryRate when obj is RespiratoryRateRecord resp:
-                return PointResult(dataType, resp.Time, resp.Rate);
+                return PointResult(dataType, resp.Time, resp.ZoneOffset, resp.Rate);
 
             case DataType.Vo2Max when obj is Vo2MaxRecord vo2:
-                return PointResult(dataType, vo2.Time, vo2.Vo2MillilitersPerMinuteKilogram);
+                return PointResult(dataType, vo2.Time, vo2.ZoneOffset, vo2.Vo2MillilitersPerMinuteKilogram);
 
             case DataType.HeartRateVariability when obj is HeartRateVariabilityRmssdRecord hrv:
-                return PointResult(dataType, hrv.Time, hrv.HeartRateVariabilityMillis);
+                return PointResult(dataType, hrv.Time, hrv.ZoneOffset, hrv.HeartRateVariabilityMillis);
 
             case DataType.LeanBodyMass when obj is LeanBodyMassRecord lean:
-                return PointResult(dataType, lean.Time, lean.Mass.Kilograms);
+                return PointResult(dataType, lean.Time, lean.ZoneOffset, lean.Mass.Kilograms);
 
             case DataType.BasalEnergyBurned when obj is BasalMetabolicRateRecord bmr:
-                return PointResult(dataType, bmr.Time, bmr.BasalMetabolicRate.KilocaloriesPerDay);
+                return PointResult(dataType, bmr.Time, bmr.ZoneOffset, bmr.BasalMetabolicRate.KilocaloriesPerDay);
 
             case DataType.ActiveEnergyBurned when obj is ActiveCaloriesBurnedRecord active:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(active.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(active.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(active.StartTime, active.StartZoneOffset),
+                    ToDateTimeOffset(active.EndTime, active.EndZoneOffset),
                     active.Energy.Kilocalories
                 );
 
             case DataType.FloorsClimbed when obj is FloorsClimbedRecord floors:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(floors.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(floors.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(floors.StartTime, floors.StartZoneOffset),
+                    ToDateTimeOffset(floors.EndTime, floors.EndZoneOffset),
                     floors.Floors
                 );
 
             case DataType.WheelchairPushes when obj is WheelchairPushesRecord pushes:
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(pushes.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(pushes.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(pushes.StartTime, pushes.StartZoneOffset),
+                    ToDateTimeOffset(pushes.EndTime, pushes.EndZoneOffset),
                     pushes.Count
                 );
 
@@ -390,8 +390,8 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
                 var avgSpeed = speed.Samples.Count > 0 ? speed.Samples.Average(s => s.Speed.MetersPerSecond) : 0;
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(speed.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(speed.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(speed.StartTime, speed.StartZoneOffset),
+                    ToDateTimeOffset(speed.EndTime, speed.EndZoneOffset),
                     avgSpeed
                 );
 
@@ -399,25 +399,25 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
                 var avgPower = power.Samples.Count > 0 ? power.Samples.Average(s => s.Power.Watts) : 0;
                 return new NumericHealthResult(
                     dataType,
-                    DateTimeOffset.FromUnixTimeMilliseconds(power.StartTime.ToEpochMilli()),
-                    DateTimeOffset.FromUnixTimeMilliseconds(power.EndTime.ToEpochMilli()),
+                    ToDateTimeOffset(power.StartTime, power.StartZoneOffset),
+                    ToDateTimeOffset(power.EndTime, power.EndZoneOffset),
                     avgPower
                 );
 
             case DataType.SexualActivity when obj is SexualActivityRecord sexual:
-                var saTime = DateTimeOffset.FromUnixTimeMilliseconds(sexual.Time.ToEpochMilli());
+                var saTime = ToDateTimeOffset(sexual.Time, sexual.ZoneOffset);
                 return new SexualActivityResult(saTime, saTime, FromNativeProtection(sexual.ProtectionUsed));
 
             case DataType.OvulationTest when obj is OvulationTestRecord ovulation:
-                var ovTime = DateTimeOffset.FromUnixTimeMilliseconds(ovulation.Time.ToEpochMilli());
+                var ovTime = ToDateTimeOffset(ovulation.Time, ovulation.ZoneOffset);
                 return new OvulationTestResult(ovTime, ovTime, FromNativeOvulation(ovulation.Result));
 
             case DataType.CervicalMucus when obj is CervicalMucusRecord mucus:
-                var cmTime = DateTimeOffset.FromUnixTimeMilliseconds(mucus.Time.ToEpochMilli());
+                var cmTime = ToDateTimeOffset(mucus.Time, mucus.ZoneOffset);
                 return new CervicalMucusResult(cmTime, cmTime, FromNativeMucus(mucus.Appearance));
 
             case DataType.IntermenstrualBleeding when obj is IntermenstrualBleedingRecord bleeding:
-                var ibTime = DateTimeOffset.FromUnixTimeMilliseconds(bleeding.Time.ToEpochMilli());
+                var ibTime = ToDateTimeOffset(bleeding.Time, bleeding.ZoneOffset);
                 return new IntermenstrualBleedingResult(ibTime, ibTime);
 
             case DataType.Workout when obj is ExerciseSessionRecord exercise:
@@ -432,9 +432,24 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
     }
 
 
-    static NumericHealthResult PointResult(DataType dataType, Instant time, double value)
+    // Returns the reading in the zone it was recorded in. Apps are not required to store one, in which
+    // case the device's zone is used.
+    static DateTimeOffset ToDateTimeOffset(Instant time, ZoneOffset? zoneOffset)
     {
-        var dto = DateTimeOffset.FromUnixTimeMilliseconds(time.ToEpochMilli());
+        var utc = DateTimeOffset.FromUnixTimeMilliseconds(time.ToEpochMilli());
+        return zoneOffset == null
+            ? utc.ToLocalTime()
+            : utc.ToOffset(ToWholeMinutes(zoneOffset));
+    }
+
+
+    // Java offsets can include seconds, which DateTimeOffset does not accept
+    static TimeSpan ToWholeMinutes(ZoneOffset zoneOffset) => TimeSpan.FromMinutes(zoneOffset.TotalSeconds / 60);
+
+
+    static NumericHealthResult PointResult(DataType dataType, Instant time, ZoneOffset? zoneOffset, double value)
+    {
+        var dto = ToDateTimeOffset(time, zoneOffset);
         return new NumericHealthResult(dataType, dto, dto, value);
     }
 
@@ -711,7 +726,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var records = await ReadRecords<SexualActivityRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
-            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            var t = ToDateTimeOffset(r.Time, r.ZoneOffset);
             return new SexualActivityResult(t, t, FromNativeProtection(r.ProtectionUsed));
         }).ToList();
     }
@@ -722,7 +737,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var records = await ReadRecords<OvulationTestRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
-            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            var t = ToDateTimeOffset(r.Time, r.ZoneOffset);
             return new OvulationTestResult(t, t, FromNativeOvulation(r.Result));
         }).ToList();
     }
@@ -733,7 +748,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var records = await ReadRecords<CervicalMucusRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
-            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            var t = ToDateTimeOffset(r.Time, r.ZoneOffset);
             return new CervicalMucusResult(t, t, FromNativeMucus(r.Appearance));
         }).ToList();
     }
@@ -744,7 +759,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var records = await ReadRecords<IntermenstrualBleedingRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
-            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            var t = ToDateTimeOffset(r.Time, r.ZoneOffset);
             return new IntermenstrualBleedingResult(t, t);
         }).ToList();
     }
@@ -769,7 +784,7 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
         var records = await ReadRecords<MenstruationFlowRecord>(start, end, cancelToken).ConfigureAwait(false);
         return records.Select(r =>
         {
-            var t = DateTimeOffset.FromUnixTimeMilliseconds(r.Time.ToEpochMilli());
+            var t = ToDateTimeOffset(r.Time, r.ZoneOffset);
             return new MenstruationFlowResult(t, t, FromNativeFlow(r.Flow));
         }).ToList();
     }
@@ -1018,16 +1033,16 @@ public class HealthService(AndroidPlatform platform) : IHealthService, IAndroidL
 
     static WorkoutResult ConvertExercise(ExerciseSessionRecord r)
     {
-        var start = DateTimeOffset.FromUnixTimeMilliseconds(r.StartTime.ToEpochMilli());
-        var end = DateTimeOffset.FromUnixTimeMilliseconds(r.EndTime.ToEpochMilli());
+        var start = ToDateTimeOffset(r.StartTime, r.StartZoneOffset);
+        var end = ToDateTimeOffset(r.EndTime, r.EndZoneOffset);
         return new WorkoutResult(start, end, FromNativeExerciseType(r.ExerciseType), null, null, r.Title);
     }
 
 
     static NutritionResult ConvertNutrition(NutritionRecord r)
     {
-        var start = DateTimeOffset.FromUnixTimeMilliseconds(r.StartTime.ToEpochMilli());
-        var end = DateTimeOffset.FromUnixTimeMilliseconds(r.EndTime.ToEpochMilli());
+        var start = ToDateTimeOffset(r.StartTime, r.StartZoneOffset);
+        var end = ToDateTimeOffset(r.EndTime, r.EndZoneOffset);
         return new NutritionResult(
             start, end,
             FromNativeMealType(r.MealType),

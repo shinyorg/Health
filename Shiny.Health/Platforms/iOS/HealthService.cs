@@ -104,8 +104,8 @@ public class HealthService : IHealthService
 
     static HealthResult? ConvertSample(HKSample sample, DataType dataType)
     {
-        var start = (DateTimeOffset)sample.StartDate.ToDateTime();
-        var end = (DateTimeOffset)sample.EndDate.ToDateTime();
+        var start = ToDateTimeOffset(sample, sample.StartDate);
+        var end = ToDateTimeOffset(sample, sample.EndDate);
 
         if (dataType == DataType.BloodPressure && sample is HKCorrelation correlation)
         {
@@ -543,8 +543,8 @@ public class HealthService : IHealthService
         {
             var flow = FromNativeFlow((HKCategoryValueMenstrualFlow)(long)sample.Value);
             list.Add(new MenstruationFlowResult(
-                (DateTimeOffset)sample.StartDate.ToDateTime(),
-                (DateTimeOffset)sample.EndDate.ToDateTime(),
+                ToDateTimeOffset(sample, sample.StartDate),
+                ToDateTimeOffset(sample, sample.EndDate),
                 flow,
                 ReadCycleStart(sample)
             ));
@@ -801,7 +801,7 @@ public class HealthService : IHealthService
         var samples = await QuerySamples(HKCategoryType.Create(HKCategoryTypeIdentifier.SexualActivity)!, start, end, cancelToken).ConfigureAwait(false);
         return samples
             .OfType<HKCategorySample>()
-            .Select(s => new SexualActivityResult((DateTimeOffset)s.StartDate.ToDateTime(), (DateTimeOffset)s.EndDate.ToDateTime(), ReadProtection(s)))
+            .Select(s => new SexualActivityResult(ToDateTimeOffset(s, s.StartDate), ToDateTimeOffset(s, s.EndDate), ReadProtection(s)))
             .ToList();
     }
 
@@ -811,7 +811,7 @@ public class HealthService : IHealthService
         var samples = await QuerySamples(HKCategoryType.Create(HKCategoryTypeIdentifier.OvulationTestResult)!, start, end, cancelToken).ConfigureAwait(false);
         return samples
             .OfType<HKCategorySample>()
-            .Select(s => new OvulationTestResult((DateTimeOffset)s.StartDate.ToDateTime(), (DateTimeOffset)s.EndDate.ToDateTime(), FromNativeOvulation((HKCategoryValueOvulationTestResult)(long)s.Value)))
+            .Select(s => new OvulationTestResult(ToDateTimeOffset(s, s.StartDate), ToDateTimeOffset(s, s.EndDate), FromNativeOvulation((HKCategoryValueOvulationTestResult)(long)s.Value)))
             .ToList();
     }
 
@@ -821,7 +821,7 @@ public class HealthService : IHealthService
         var samples = await QuerySamples(HKCategoryType.Create(HKCategoryTypeIdentifier.CervicalMucusQuality)!, start, end, cancelToken).ConfigureAwait(false);
         return samples
             .OfType<HKCategorySample>()
-            .Select(s => new CervicalMucusResult((DateTimeOffset)s.StartDate.ToDateTime(), (DateTimeOffset)s.EndDate.ToDateTime(), FromNativeMucus((HKCategoryValueCervicalMucusQuality)(long)s.Value)))
+            .Select(s => new CervicalMucusResult(ToDateTimeOffset(s, s.StartDate), ToDateTimeOffset(s, s.EndDate), FromNativeMucus((HKCategoryValueCervicalMucusQuality)(long)s.Value)))
             .ToList();
     }
 
@@ -831,7 +831,7 @@ public class HealthService : IHealthService
         var samples = await QuerySamples(HKCategoryType.Create(HKCategoryTypeIdentifier.IntermenstrualBleeding)!, start, end, cancelToken).ConfigureAwait(false);
         return samples
             .OfType<HKCategorySample>()
-            .Select(s => new IntermenstrualBleedingResult((DateTimeOffset)s.StartDate.ToDateTime(), (DateTimeOffset)s.EndDate.ToDateTime()))
+            .Select(s => new IntermenstrualBleedingResult(ToDateTimeOffset(s, s.StartDate), ToDateTimeOffset(s, s.EndDate)))
             .ToList();
     }
 
@@ -1002,13 +1002,29 @@ public class HealthService : IHealthService
         return metadata;
     }
 
+
+    // Returns the date in the zone the sample was recorded in. Writers are not required to store one, in
+    // which case the device's zone is used.
+    static DateTimeOffset ToDateTimeOffset(HKSample sample, NSDate date)
+    {
+        var value = (DateTimeOffset)date.ToDateTime();
+        var name = sample.WeakMetadata?[HKMetadataKey.TimeZone] as NSString;
+        var zone = name == null ? null : NSTimeZone.FromName(name.ToString());
+
+        // some historical zones have offsets with seconds, which DateTimeOffset does not accept
+        return zone == null
+            ? value
+            : value.ToOffset(TimeSpan.FromMinutes((long)zone.SecondsFromGMT(date) / 60));
+    }
+
+
     static WorkoutResult ConvertWorkout(HKWorkout w)
     {
         double? energy = w.TotalEnergyBurned?.GetDoubleValue(HKUnit.Kilocalorie);
         double? distance = w.TotalDistance?.GetDoubleValue(HKUnit.Meter);
         return new WorkoutResult(
-            (DateTimeOffset)w.StartDate.ToDateTime(),
-            (DateTimeOffset)w.EndDate.ToDateTime(),
+            ToDateTimeOffset(w, w.StartDate),
+            ToDateTimeOffset(w, w.EndDate),
             FromNativeWorkout(w.WorkoutActivityType),
             energy,
             distance,
@@ -1030,8 +1046,8 @@ public class HealthService : IHealthService
         string? name = food.WeakMetadata?[HKMetadataKey.FoodType] is NSString ns ? ns.ToString() : null;
 
         return new NutritionResult(
-            (DateTimeOffset)food.StartDate.ToDateTime(),
-            (DateTimeOffset)food.EndDate.ToDateTime(),
+            ToDateTimeOffset(food, food.StartDate),
+            ToDateTimeOffset(food, food.EndDate),
             MealType.Unknown,
             name,
             Get(HKQuantityTypeIdentifier.DietaryEnergyConsumed, HKUnit.Kilocalorie),
