@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Shiny;
@@ -28,6 +29,30 @@ public static class HealthServiceCollectionExtensions
             sp => sp.GetRequiredService<Shiny.Health.HealthService>()
         );
 #endif
+#endif
+        return services;
+    }
+
+
+    /// <summary>
+    /// Registers <see cref="Shiny.Health.IHealthService"/> and a delegate that is called when the data types get new data,
+    /// also while the app is closed. The delegate is iOS only and needs the entitlement
+    /// com.apple.developer.healthkit.background-delivery. On Android this only registers the health service.
+    /// </summary>
+    /// <typeparam name="TDelegate">The delegate to call.</typeparam>
+    /// <param name="services">The service collection to register into.</param>
+    /// <param name="dataTypes">The data types to watch. The app still has to request read access for them.</param>
+    /// <returns>The same <paramref name="services"/> instance for chaining.</returns>
+    public static IServiceCollection AddHealthIntegration<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.Interfaces)] TDelegate>(
+        this IServiceCollection services,
+        params Shiny.Health.DataType[] dataTypes
+    ) where TDelegate : class, Shiny.Health.IHealthDelegate
+    {
+        services.AddHealthIntegration();
+#if IOS
+        services.AddSingletonAsImplementedInterfaces<TDelegate>();
+        services.AddSingleton(new Shiny.Health.HealthDelegateTypes(dataTypes));
+        services.AddSingleton<IShinyStartupTask>(sp => sp.GetRequiredService<Shiny.Health.HealthService>());
 #endif
         return services;
     }

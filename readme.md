@@ -6,6 +6,7 @@ Apple HealthKit and Android Health Connect for your .NET MAUI apps.
 * Read summary values between timestamps at specified intervals
 * Write health data to Apple HealthKit and Android Health Connect
 * Real-time observation of health data changes via `IAsyncEnumerable<HealthResult>`
+* Background delivery of new health data to an `IHealthDelegate`, also while the app is closed (iOS only)
 * 30+ cross-platform data types covering activity, body, vitals, nutrition, reproductive/cycle tracking, and workouts
 * Query activity (distance, step count, calories, active/basal energy, floors climbed, wheelchair pushes, speed, power) and heart rate (average, resting, variability)
 * Query body metrics (weight, height, body fat, lean body mass) and vitals (blood pressure, oxygen saturation, blood glucose, body temperature, respiratory rate, VO2 max)
@@ -113,6 +114,30 @@ await foreach (var result in health.Observe(DataType.StepCount, pollingInterval:
 ```
 
 > On iOS, `DataType.Power` requires iOS 17+, and writing nutrition requires at least one nutrient value.
+
+### Background Changes (iOS)
+
+Register a delegate to be told about changes made by any app, also while yours is closed. On Android this only registers `IHealthService`.
+
+```csharp
+builder.Services.AddHealthIntegration<MyHealthDelegate>(DataType.BloodPressure, DataType.HeartRate);
+
+public class MyHealthDelegate(IHealthService health) : IHealthDelegate
+{
+    public async Task OnChanged(DataType dataType)
+    {
+        // query the data you need, this only tells you what changed
+        var end = DateTimeOffset.Now;
+        var readings = await health.GetBloodPressure(end.AddDays(-1), end, Interval.Hours);
+    }
+}
+```
+
+- Needs the `com.apple.developer.healthkit.background-delivery` entitlement, and read access granted through `RequestPermissions`
+- `OnChanged` runs once per data type at every launch, and can run more than once per change (a blood pressure reading is two samples)
+- A deletion in the background may only be reported with the next added sample or launch
+- iOS does not launch the app after the user force quits it, and health data may not be readable while the device is locked
+- Background delivery does not work on the simulator, there `OnChanged` only runs while the app does
 
 ## Supported Metrics
 

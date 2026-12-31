@@ -63,6 +63,8 @@ triggers:
   - real-time health
   - health changes
   - AddHealthIntegration
+  - IHealthDelegate
+  - background delivery
   - Shiny.Health
   - blood glucose
   - body temperature
@@ -144,6 +146,7 @@ Invoke this skill when the user wants to:
 - Query health metrics (steps, heart rate, calories, distance, weight, height, body fat, blood pressure, oxygen saturation, sleep, hydration)
 - Write/log health data (steps, weight, hydration, blood pressure, etc.)
 - Observe real-time health data changes (e.g., monitor step counts or heart rate as they are recorded)
+- React to new health data while the app is closed (iOS only)
 - Set up health data access in a .NET MAUI application
 - Request health data permissions (read and/or write) on iOS or Android
 - Work with time-bucketed health data aggregations
@@ -704,6 +707,30 @@ await foreach (var result in health.Observe(DataType.HeartRate, pollingInterval:
         Console.WriteLine($"Heart rate: {numeric.Value} bpm");
 }
 ```
+
+### Background Changes (iOS only)
+
+On Android this overload only registers `IHealthService`, the delegate is never called.
+
+```csharp
+builder.Services.AddHealthIntegration<MyHealthDelegate>(DataType.BloodPressure, DataType.HeartRate);
+
+public class MyHealthDelegate(IHealthService health) : IHealthDelegate
+{
+    public async Task OnChanged(DataType dataType)
+    {
+        // query the data you need, this only tells you what changed
+        var end = DateTimeOffset.Now;
+        var readings = await health.GetBloodPressure(end.AddDays(-1), end, Interval.Hours);
+    }
+}
+```
+
+- Needs the `com.apple.developer.healthkit.background-delivery` entitlement, and read access granted through `RequestPermissions`
+- `OnChanged` runs once per data type at every launch, and can run more than once per change (a blood pressure reading is two samples)
+- A deletion in the background may only be reported with the next added sample or launch
+- iOS does not launch the app after the user force quits it, and health data may not be readable while the device is locked
+- Background delivery does not work on the simulator, there `OnChanged` only runs while the app does
 
 ## Platform Notes
 
