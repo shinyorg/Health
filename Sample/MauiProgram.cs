@@ -31,7 +31,7 @@ public static class MauiProgram
         builder.Logging.AddDebug();
         builder.AddMauiDevFlowAgent();
 #endif
-        builder.Services.AddHealthIntegration();
+        builder.Services.AddHealthIntegration<SampleHealthDelegate>(DataType.BloodPressure, DataType.HeartRate);
 
         // Expose a curated, opt-in slice of the health store to an LLM as Microsoft.Extensions.AI
         // tools. Resolve HealthAITools from DI and pass its Tools to your IChatClient (ChatOptions.Tools).

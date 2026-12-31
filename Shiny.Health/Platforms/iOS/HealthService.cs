@@ -7,14 +7,20 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Foundation;
 using HealthKit;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Shiny.Health;
 
 
-public class HealthService : IHealthService
+public class HealthService(IServiceProvider services, ILogger<HealthService> logger) : IHealthService, IShinyStartupTask
 {
     // How far back Observe watches for samples that arrive late (e.g. watch sync, overnight sleep)
     static readonly TimeSpan ObserveLookback = TimeSpan.FromDays(7);
+
+    // Data types with a running background query, and the store that keeps the queries alive
+    readonly HashSet<DataType> backgroundTypes = [];
+    readonly HKHealthStore backgroundStore = new();
 
     public bool IsAvailable => HKHealthStore.IsHealthDataAvailable;
 
@@ -83,6 +89,64 @@ public class HealthService : IHealthService
             store.StopQuery(query);
             channel.Writer.TryComplete();
             store.Dispose();
+        }
+    }
+
+
+    // Runs at every launch, also when iOS launches the app in the background. The queries fail until access
+    // was requested, so RequestPermissions calls this again.
+    public void Start()
+    {
+        var dataTypes = services.GetService<HealthDelegateTypes>()?.DataTypes;
+        if (dataTypes == null || !IsAvailable)
+            return;
+
+        foreach (var dataType in dataTypes.Where(IsSupported))
+            ObserveInBackground(dataType);
+    }
+
+
+    void ObserveInBackground(DataType dataType)
+    {
+        lock (backgroundTypes)
+        {
+            if (!backgroundTypes.Add(dataType))
+                return;
+        }
+
+        // Background delivery does not support correlations (blood pressure, food), so watch the types they contain
+        var sampleTypes = GetSampleTypes(dataType);
+
+        HKObserverQueryDescriptorUpdateHandler updateHandler = async (q, changedTypes, completionHandler, error) =>
+        {
+            if (error != null)
+            {
+                logger.LogWarning("Could not observe {DataType} in the background: {Error}", dataType, error.LocalizedDescription);
+                lock (backgroundTypes)
+                    backgroundTypes.Remove(dataType);
+            }
+            else
+            {
+                await services.RunDelegates<IHealthDelegate>(x => x.OnChanged(dataType), logger).ConfigureAwait(false);
+            }
+
+            // HealthKit stops launching the app when this is not called
+            completionHandler?.Invoke();
+        };
+
+        var query = new HKObserverQuery(
+            sampleTypes.Select(x => new HKQueryDescriptor(x, null)).ToArray(),
+            updateHandler
+        );
+        backgroundStore.ExecuteQuery(query);
+
+        foreach (var sampleType in sampleTypes)
+        {
+            backgroundStore.EnableBackgroundDelivery(sampleType, HKUpdateFrequency.Immediate, (success, error) =>
+            {
+                if (!success)
+                    logger.LogWarning("Could not enable background delivery for {DataType}: {Error}", dataType, error?.LocalizedDescription);
+            });
         }
     }
 
@@ -584,6 +648,8 @@ public class HealthService : IHealthService
             );
             if (!tuple.Item1)
                 throw new InvalidOperationException(tuple.Item2?.LocalizedDescription ?? "Failed to request health permissions");
+
+            Start();
         }
 
         // HealthKit only reports the status of write access. It never reveals whether read access was
